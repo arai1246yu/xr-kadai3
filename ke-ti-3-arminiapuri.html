@@ -1,0 +1,355 @@
+<!doctype html>
+<!--
+課題3：ARミニアプリケーション
+タイトル「変身カメラ」— Face Tracking で顔にアイテムを付ける変身カメラアプリ
+
+生成AI（Muse）を補助として利用し、コード構成と実装の支援を受けた。内容は自分で確認し、配置・色・文章を調整して完成させた。
+
+使用技術:
+- A-Frame 1.5.0
+- MindAR Face Tracking 1.2.5（A-Frame版）… 顔のランドマークに3Dを追従させる
+- アイテムはすべて A-Frame のプリミティブ（box / cylinder / cone / octahedron）で作成し、glb は不使用
+
+仕組み:
+- mindar-face-target の anchorIndex で顔の各部位にアイテムを固定する
+  サングラス=168（鼻の橋） / 帽子=10（額の上） / 猫耳=103・332（頭の左右上） / 口の星=13（口元）
+- アイテムの表示ON/OFFは、anchor 本体ではなく内側のグループに対して行う。
+  これは MindAR が anchor の visible を顔検出状態に合わせて切り替えるためで、
+  anchor 自体を消すと追従側の制御と競合するから。
+- 顔検出イベント（targetFound / targetLost）について:
+  MindAR の Face 版は Image 版とイベントの出方がバージョンにより異なる場合がある。
+  そのため見つけた/見失ったの通知は「出れば使う」形にし、出なくても下のボタン操作は
+  独立して確実に動くようにしてある（ボタン処理はイベントに依存していない）。
+
+GitHub Pages にそのまま置ける単一HTMLとして作成。
+-->
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<link rel="icon" href="data:," />
+<title>課題3 ARミニアプリ「変身カメラ」</title>
+
+<!-- A-Frame 本体 -->
+<script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+<!-- MindAR Face Tracking（A-Frame版）: 顔追従を担当する -->
+<script src="https://cdn.jsdelivr.net/gh/hiukim/mind-ar-js@1.2.5/dist/mindar-face-aframe.prod.js"></script>
+
+<style>
+  :root{
+    --ink:#f5f3ff;
+    --muted:#c9c2e8;
+    --panel:rgba(16,13,32,.82);
+    --panel-border:rgba(190,170,255,.30);
+    --accent:#ff5da2;      /* 変身アイテムのアクセント（ピンク） */
+    --accent2:#ffd93d;     /* 星・強調用（黄） */
+    --btn:#241f42;
+    --btn-on:#ff5da2;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0b0918;color:var(--ink);
+    font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",system-ui,sans-serif}
+  a-scene{width:100%;height:100%;display:block}
+
+  /* ===== 上部：状態メッセージ＋使い方 ===== */
+  #topPanel{
+    position:fixed;top:12px;left:12px;right:12px;z-index:20;pointer-events:none;
+    display:flex;justify-content:center;
+  }
+  .top-card{
+    width:min(560px,100%);background:var(--panel);border:1px solid var(--panel-border);
+    border-radius:16px;padding:12px 14px;backdrop-filter:blur(8px);
+    box-shadow:0 10px 30px rgba(0,0,0,.4);
+  }
+  .top-card .kicker{font-size:11px;letter-spacing:.16em;font-weight:700;color:var(--accent2)}
+  .top-card h1{margin:4px 0 0;font-size:19px;line-height:1.3}
+  #message{
+    margin-top:8px;font-size:14px;line-height:1.6;min-height:44px;
+    background:rgba(255,255,255,.06);border-radius:10px;padding:8px 10px;
+  }
+  #faceStatus{margin-top:6px;font-size:12px;color:var(--muted)}
+  #faceStatus .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#8a84a8;margin-right:6px;vertical-align:1px}
+  #faceStatus.found .dot{background:#4ade80}
+  .guide{margin-top:6px;font-size:12px;line-height:1.7;color:var(--muted)}
+
+  /* ===== 下部：アイテム切り替えボタン ===== */
+  #controlBar{
+    position:fixed;left:0;right:0;bottom:0;z-index:20;
+    padding:10px 12px calc(10px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)));
+    background:linear-gradient(to top, rgba(8,6,20,.92) 70%, rgba(8,6,20,0));
+    display:flex;justify-content:center;
+  }
+  .controls{width:min(560px,100%)}
+  .toggle-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .all-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+  button{
+    min-height:48px;border-radius:12px;border:1px solid var(--panel-border);
+    background:var(--btn);color:var(--ink);font-size:14px;font-weight:700;cursor:pointer;
+    padding:8px 4px;line-height:1.3;
+  }
+  button:active{transform:scale(.97)}
+  /* つけているアイテムのボタンはピンクで示す */
+  button.toggle[aria-pressed="true"]{background:var(--btn-on);border-color:var(--btn-on);color:#fff;
+    box-shadow:0 4px 16px rgba(255,93,162,.35)}
+  button.toggle .state{display:block;font-size:11px;font-weight:600;opacity:.85;margin-top:2px}
+  button.all{background:rgba(255,255,255,.10)}
+  @media (max-width:420px){
+    .toggle-grid{grid-template-columns:repeat(2,1fr)}
+    .top-card h1{font-size:17px}
+    #message{font-size:13px;min-height:40px}
+  }
+</style>
+</head>
+<body>
+
+<!-- 上部パネル：タイトル・メッセージ・顔検出の状態・使い方 -->
+<div id="topPanel">
+  <div class="top-card">
+    <div class="kicker">課題3 ・ ARミニアプリ</div>
+    <h1>変身カメラ</h1>
+    <div id="message" aria-live="polite">カメラを準備しているよ。許可ダイアログが出たら「許可」してね。</div>
+    <div id="faceStatus"><span class="dot"></span><span id="faceStatusText">顔を探しています…</span></div>
+    <p class="guide">あそびかた：顔を画面の正面に入れて、下のボタンでアイテムをつけたり外したりできます。明るい場所だと顔を見つけやすいです。PCの内蔵カメラでも試せます。</p>
+  </div>
+</div>
+
+<!--
+  ARシーン本体
+  - mindar-face="autoStart: true" … ページを開いたら自動でカメラと顔追従を開始
+  - vr-mode-ui / device-orientation-permission-ui は無効化（通常のカメラ画面として使うため）
+  - カメラは MindAR が管理するので、a-camera は active="false" ＋ look-controls 無効の固定置き
+-->
+<a-scene
+  mindar-face="autoStart: true"
+  embedded
+  color-space="sRGB"
+  renderer="colorManagement: true; physicallyCorrectLights: false"
+  vr-mode-ui="enabled: false"
+  device-orientation-permission-ui="enabled: false">
+
+  <a-camera active="false" position="0 0 0" look-controls="enabled: false"></a-camera>
+
+  <!-- 環境光（プリミティブの色が潰れない程度に） -->
+  <a-entity light="type: ambient; color: #ffffff; intensity: 0.9"></a-entity>
+  <a-entity light="type: directional; color: #ffffff; intensity: 0.6" position="0 1 1"></a-entity>
+
+  <!-- ===== サングラス：anchorIndex 168（鼻の橋）／初期表示ON ===== -->
+  <a-entity class="face-anchor" mindar-face-target="anchorIndex: 168">
+    <a-entity id="item-sunglasses">
+      <!-- レンズ左右：薄い黒箱、少しだけ透明にして目が透けるようにする -->
+      <a-box position="-0.088 -0.012 0.045" width="0.132" height="0.095" depth="0.014"
+             color="#101014" material="roughness: 0.25; metalness: 0.1; transparent: true; opacity: 0.88"></a-box>
+      <a-box position="0.088 -0.012 0.045" width="0.132" height="0.095" depth="0.014"
+             color="#101014" material="roughness: 0.25; metalness: 0.1; transparent: true; opacity: 0.88"></a-box>
+      <!-- ブリッジ（中央のつなぎ）と上のバー -->
+      <a-box position="0 0.022 0.045" width="0.05" height="0.016" depth="0.016" color="#050507"></a-box>
+      <a-box position="0 0.042 0.045" width="0.305" height="0.016" depth="0.016" color="#050507"></a-box>
+      <!-- つる（テンプル）：顔の側面方向（-z）へ伸ばす -->
+      <a-box position="-0.158 0.03 -0.045" width="0.014" height="0.014" depth="0.19" color="#050507"></a-box>
+      <a-box position="0.158 0.03 -0.045" width="0.014" height="0.014" depth="0.19" color="#050507"></a-box>
+    </a-entity>
+  </a-entity>
+
+  <!-- ===== 帽子（シルクハット風）：anchorIndex 10（額の上）／初期OFF ===== -->
+  <a-entity class="face-anchor" mindar-face-target="anchorIndex: 10">
+    <a-entity id="item-hat" visible="false" position="0 0.13 0" rotation="-6 0 0">
+      <!-- つば：薄い円柱で円盤らしく見せる -->
+      <a-cylinder position="0 0 0" radius="0.21" height="0.014" color="#17171f"
+                  material="roughness: 0.7"></a-cylinder>
+      <!-- 本体（クラウン） -->
+      <a-cylinder position="0 0.095 0" radius-top="0.125" radius-bottom="0.138" height="0.18" color="#23232f"
+                  material="roughness: 0.6"></a-cylinder>
+      <!-- リボンの帯 -->
+      <a-cylinder position="0 0.028 0" radius="0.141" height="0.04" color="#ff5da2"
+                  material="roughness: 0.5"></a-cylinder>
+    </a-entity>
+  </a-entity>
+
+  <!-- ===== 猫耳 左：anchorIndex 103（頭の左上）／初期OFF ===== -->
+  <a-entity class="face-anchor" mindar-face-target="anchorIndex: 103">
+    <a-entity id="item-ear-left" visible="false" position="0 0.055 0" rotation="0 0 14">
+      <!-- 外耳：円錐 -->
+      <a-cone position="0 0.05 0" radius-bottom="0.062" height="0.15" color="#2b2b36"
+              material="roughness: 0.8"></a-cone>
+      <!-- 内耳：小さいピンクの円錐を少し手前に -->
+      <a-cone position="0 0.038 0.028" radius-bottom="0.034" height="0.085" color="#ff9ecb"
+              material="roughness: 0.7"></a-cone>
+    </a-entity>
+  </a-entity>
+
+  <!-- ===== 猫耳 右：anchorIndex 332（頭の右上）／初期OFF ===== -->
+  <a-entity class="face-anchor" mindar-face-target="anchorIndex: 332">
+    <a-entity id="item-ear-right" visible="false" position="0 0.055 0" rotation="0 0 -14">
+      <a-cone position="0 0.05 0" radius-bottom="0.062" height="0.15" color="#2b2b36"
+              material="roughness: 0.8"></a-cone>
+      <a-cone position="0 0.038 0.028" radius-bottom="0.034" height="0.085" color="#ff9ecb"
+              material="roughness: 0.7"></a-cone>
+    </a-entity>
+  </a-entity>
+
+  <!-- ===== 口の星：anchorIndex 13（口元）／初期OFF =====
+       口の開閉判定はせず、常時ゆっくり回転＋脈動する発光スターにする -->
+  <a-entity class="face-anchor" mindar-face-target="anchorIndex: 13">
+    <a-entity id="item-star" visible="false" position="0 -0.015 0.035">
+      <a-octahedron radius="0.033" color="#ffd93d"
+        material="emissive: #ffaa00; emissiveIntensity: 1.4; roughness: 0.25"
+        animation__spin="property: rotation; to: 0 360 0; dur: 2600; easing: linear; loop: true"
+        animation__pulse="property: scale; from: 0.8 0.8 0.8; to: 1.25 1.25 1.25; dur: 700; dir: alternate; easing: easeInOutSine; loop: true"></a-octahedron>
+      <a-entity light="type: point; color: #ffcc33; intensity: 0.5; distance: 0.6" position="0 0 0.05"></a-entity>
+    </a-entity>
+  </a-entity>
+
+</a-scene>
+
+<!-- 下部コントロール：アイテムのON/OFF -->
+<div id="controlBar">
+  <div class="controls">
+    <div class="toggle-grid">
+      <button type="button" class="toggle" id="btn-sunglasses" aria-pressed="true">サングラス<span class="state">ON</span></button>
+      <button type="button" class="toggle" id="btn-hat" aria-pressed="false">帽子<span class="state">OFF</span></button>
+      <button type="button" class="toggle" id="btn-ears" aria-pressed="false">猫耳<span class="state">OFF</span></button>
+      <button type="button" class="toggle" id="btn-star" aria-pressed="false">口の星<span class="state">OFF</span></button>
+    </div>
+    <div class="all-row">
+      <button type="button" class="all" id="btn-all-on">全部つける</button>
+      <button type="button" class="all" id="btn-all-off">全部はずす</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ============================================================
+// 課題3「変身カメラ」メイン処理
+// ・アイテム4種の表示ON/OFF（サングラス/帽子/猫耳/口の星）
+// ・全部つける/全部はずす
+// ・切り替え時の効果音（WebAudio）とメッセージ表示
+// ・顔を見つけた/見失ったときの状態表示（イベントが出る環境でのみ反応）
+// ============================================================
+
+// アイテムの状態管理（初期表示：サングラスだけON）
+var state = { sunglasses: true, hat: false, ears: false, star: false };
+var LABELS = { sunglasses: 'サングラス', hat: '帽子', ears: '猫耳', star: '口の星' };
+
+var messageEl = document.getElementById('message');
+var faceStatusEl = document.getElementById('faceStatus');
+var faceStatusText = document.getElementById('faceStatusText');
+
+function showMessage(text) { messageEl.textContent = text; }
+
+// ---- 効果音（WebAudio）：ユーザー操作のタイミングで AudioContext を作る ----
+var audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; }
+  }
+  if (audioCtx && audioCtx.state === 'suspended') { audioCtx.resume(); }
+}
+function playTone(freq, dur, when, vol) {
+  if (!audioCtx) return;
+  var t = audioCtx.currentTime + (when || 0);
+  var osc = audioCtx.createOscillator();
+  var gain = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(freq, t);
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(vol || 0.16, t + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(t); osc.stop(t + dur + 0.05);
+}
+function seOn()  { playTone(880, 0.12, 0, 0.16); }
+function seOff() { playTone(520, 0.12, 0, 0.14); }
+function seAllOn()  { [659, 784, 1046].forEach(function (f, i) { playTone(f, 0.16, i * 0.08, 0.16); }); }
+function seAllOff() { [784, 659, 523].forEach(function (f, i) { playTone(f, 0.14, i * 0.07, 0.14); }); }
+
+// ---- 状態を3D側とボタン側の両方に反映する ----
+// 猫耳だけは左右2つの anchor に分かれているので配列で扱う
+var TARGETS = {
+  sunglasses: ['item-sunglasses'],
+  hat: ['item-hat'],
+  ears: ['item-ear-left', 'item-ear-right'],
+  star: ['item-star']
+};
+var BUTTONS = {
+  sunglasses: 'btn-sunglasses', hat: 'btn-hat', ears: 'btn-ears', star: 'btn-star'
+};
+function applyState(key) {
+  TARGETS[key].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.setAttribute('visible', state[key]);
+  });
+  var btn = document.getElementById(BUTTONS[key]);
+  if (btn) {
+    btn.setAttribute('aria-pressed', state[key] ? 'true' : 'false');
+    var st = btn.querySelector('.state');
+    if (st) st.textContent = state[key] ? 'ON' : 'OFF';
+  }
+}
+function applyAll() { Object.keys(state).forEach(applyState); }
+function onCount() { return Object.keys(state).filter(function (k) { return state[k]; }).length; }
+
+// ---- 個別トグル ----
+function toggleItem(key) {
+  ensureAudio();
+  state[key] = !state[key];
+  applyState(key);
+  if (state[key]) { seOn();  showMessage(LABELS[key] + 'をつけたよ。顔を動かしても追いかけてくるはず。'); }
+  else            { seOff(); showMessage(LABELS[key] + 'をはずしたよ。'); }
+}
+
+// ---- 初期化：ボタンにイベントを付ける（AR側の成否に依存しない） ----
+Object.keys(BUTTONS).forEach(function (key) {
+  document.getElementById(BUTTONS[key]).addEventListener('click', function () { toggleItem(key); });
+});
+document.getElementById('btn-all-on').addEventListener('click', function () {
+  ensureAudio(); seAllOn();
+  Object.keys(state).forEach(function (k) { state[k] = true; });
+  applyAll();
+  showMessage('全部つけたよ。フル変身！ 鏡みたいに顔を動かして確認してみて。');
+});
+document.getElementById('btn-all-off').addEventListener('click', function () {
+  ensureAudio(); seAllOff();
+  Object.keys(state).forEach(function (k) { state[k] = false; });
+  applyAll();
+  showMessage('全部はずしたよ。すっぴんモード。');
+});
+applyAll(); // 初期状態（サングラスON）をボタン表示にも反映
+
+// ---- 顔検出イベントの受け取り ----
+// 注意：MindAR Face版のイベント名・出方はバージョンで異なる場合があるため、
+// ここは「出れば状態表示を変える」補助扱い。本体機能（ボタン操作）はこれに依存しない。
+var faceEverFound = false;
+function onFaceFound() {
+  faceStatusEl.classList.add('found');
+  faceStatusText.textContent = '顔を見つけました';
+  if (!faceEverFound) {
+    faceEverFound = true;
+    showMessage('顔を見つけたよ！ 下のボタンでアイテムをつけて変身してみて。');
+  }
+}
+function onFaceLost() {
+  faceStatusEl.classList.remove('found');
+  faceStatusText.textContent = '顔を探しています…（正面・明るい場所がおすすめ）';
+}
+window.addEventListener('load', function () {
+  // anchor ごとの targetFound / targetLost（Image版と同名で出る環境向け）
+  document.querySelectorAll('.face-anchor').forEach(function (anchor) {
+    anchor.addEventListener('targetFound', onFaceFound);
+    anchor.addEventListener('targetLost', onFaceLost);
+  });
+  // シーン全体の開始/エラー通知
+  var scene = document.querySelector('a-scene');
+  if (scene) {
+    scene.addEventListener('arReady', function () {
+      if (!faceEverFound) showMessage('カメラが始まったよ。顔を正面に入れてみて。');
+    });
+    scene.addEventListener('arError', function () {
+      showMessage('カメラを始められませんでした。ブラウザのカメラ許可と、HTTPSのページかどうかを確認してね。');
+      faceStatusText.textContent = 'カメラを開始できませんでした';
+    });
+  }
+});
+</script>
+</body>
+</html>
