@@ -1,4 +1,26 @@
 <!doctype html>
+<!--
+課題3：ARミニアプリケーション
+タイトル「変身カメラ」— Face Tracking で顔にアイテムを付ける変身カメラアプリ
+
+生成AIを補助として利用し、コード構成と実装の支援を受けた。内容は自分で確認し、配置・色・文章を調整して完成させた。
+
+使用技術:
+- A-Frame 1.4.2
+- MindAR Face Tracking 1.2.5（A-Frame版）… 顔のランドマークに3Dを追従させる
+- アイテムはすべて A-Frame のプリミティブ（box / cylinder / cone / octahedron）で作成し、glb は不使用
+
+仕組み:
+- mindar-face-target の anchorIndex で顔の各部位にアイテムを固定する
+  サングラス=168（鼻の橋） / 帽子=10（額の上） / 猫耳=103・332（頭の左右上） / 口の星=13（口元）
+- アイテムの表示ON/OFFは、anchor 本体ではなく内側のグループに対して行う。
+  これは MindAR が anchor の visible を顔検出状態に合わせて切り替えるためで、
+  anchor 自体を消すと追従側の制御と競合するから。
+- 顔検出イベント（targetFound / targetLost）について:
+  MindAR Face 1.2.5 のシーンイベントを監視し、顔が検出されたときだけ選択中のアイテムを表示する。
+
+GitHub Pages にそのまま置ける単一HTMLとして作成。
+-->
 <html lang="ja">
 <head>
 <meta charset="utf-8" />
@@ -80,15 +102,16 @@
 
 /* カメラ映像を最背面、透明な3Dシーンをその上、操作UIを最前面に配置 */
 html { background: #000 !important; }
-body { background: transparent !important; }
-body > video, #arjs-video {
+body { background: #000 !important; }
+#arViewport { position: fixed; inset: 0; overflow: hidden; isolation: isolate; z-index: 0; background: #000; }
+#arViewport > video {
   z-index: 0 !important;
   background: transparent !important;
   pointer-events: none !important;
   opacity: 1 !important;
   visibility: visible !important;
 }
-a-scene {
+#arViewport > a-scene {
   position: absolute !important;
   z-index: 1 !important;
   background: transparent !important;
@@ -111,7 +134,7 @@ a-scene canvas { background: transparent !important; }
     <div class="kicker">課題3 ・ ARミニアプリ</div>
     <h1>変身カメラ</h1>
     <div id="message" aria-live="polite">下のボタンでカメラを起動してね。</div>
-    <div id="faceStatus"><span class="dot"></span><span id="faceStatusText">顔を探しています…</span></div>
+    <div id="faceStatus"><span class="dot"></span><span id="faceStatusText">カメラ起動待ち</span></div>
     <p class="guide">あそびかた：カメラを起動して顔を画面の正面に入れ、下のボタンでアイテムをつけたり外したりできます。明るい場所だと顔を見つけやすいです。</p>
     <button type="button" id="cameraStartBtn">カメラを起動</button>
   </div>
@@ -123,6 +146,7 @@ a-scene canvas { background: transparent !important; }
   - vr-mode-ui / device-orientation-permission-ui は無効化（通常のカメラ画面として使うため）
   - カメラは MindAR が管理するので、a-camera は active="false" ＋ look-controls 無効の固定置き
 -->
+<div id="arViewport">
 <a-scene
   mindar-face="autoStart: false; uiLoading: no; uiScanning: no; uiError: no"
   embedded
@@ -139,7 +163,7 @@ a-scene canvas { background: transparent !important; }
 
   <!-- ===== サングラス：anchorIndex 168（鼻の橋）／初期表示ON ===== -->
   <a-entity class="face-anchor" mindar-face-target="anchorIndex: 168">
-    <a-entity id="item-sunglasses">
+    <a-entity id="item-sunglasses" visible="false">
       <!-- レンズ左右：薄い黒箱、少しだけ透明にして目が透けるようにする -->
       <a-box position="-0.088 -0.012 0.045" width="0.132" height="0.095" depth="0.014"
              color="#101014" material="roughness: 0.25; metalness: 0.1; transparent: true; opacity: 0.88"></a-box>
@@ -204,6 +228,7 @@ a-scene canvas { background: transparent !important; }
   </a-entity>
 
 </a-scene>
+</div>
 
 <!-- 下部コントロール：アイテムのON/OFF -->
 <div id="controlBar">
@@ -221,6 +246,7 @@ a-scene canvas { background: transparent !important; }
   </div>
 </div>
 
+<div id="cameraDebug" role="status" hidden></div>
 <script>
 // ============================================================
 // 課題3「変身カメラ」メイン処理
@@ -232,6 +258,7 @@ a-scene canvas { background: transparent !important; }
 
 // アイテムの状態管理（初期表示：サングラスだけON）
 var state = { sunglasses: true, hat: false, ears: false, star: false };
+var facePresent = false;
 var LABELS = { sunglasses: 'サングラス', hat: '帽子', ears: '猫耳', star: '口の星' };
 
 var messageEl = document.getElementById('message');
@@ -246,7 +273,7 @@ function ensureAudio() {
   if (!audioCtx) {
     try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; }
   }
-  if (audioCtx && audioCtx.state === 'suspended') { audioCtx.resume(); }
+  if (audioCtx && audioCtx.state === 'suspended') { audioCtx.resume().catch(function () {}); }
 }
 function playTone(freq, dur, when, vol) {
   if (!audioCtx) return;
@@ -280,7 +307,7 @@ var BUTTONS = {
 function applyState(key) {
   TARGETS[key].forEach(function (id) {
     var el = document.getElementById(id);
-    if (el) el.setAttribute('visible', state[key]);
+    if (el) el.setAttribute('visible', facePresent && state[key]);
   });
   var btn = document.getElementById(BUTTONS[key]);
   if (btn) {
@@ -297,7 +324,7 @@ function toggleItem(key) {
   ensureAudio();
   state[key] = !state[key];
   applyState(key);
-  if (state[key]) { seOn();  showMessage(LABELS[key] + 'をつけたよ。顔を動かしても追いかけてくるはず。'); }
+  if (state[key]) { seOn();  showMessage(LABELS[key] + (facePresent ? 'をつけたよ。' : 'を選択したよ。顔を映すと表示されます。')); }
   else            { seOff(); showMessage(LABELS[key] + 'をはずしたよ。'); }
 }
 
@@ -319,156 +346,141 @@ document.getElementById('btn-all-off').addEventListener('click', function () {
 });
 applyAll(); // 初期状態（サングラスON）をボタン表示にも反映
 
-// ---- 顔検出イベントの受け取り ----
-// 注意：MindAR Face版のイベント名・出方はバージョンで異なる場合があるため、
-// ここは「出れば状態表示を変える」補助扱い。本体機能（ボタン操作）はこれに依存しない。
-var faceEverFound = false;
-function onFaceFound() {
-  faceStatusEl.classList.add('found');
-  faceStatusText.textContent = '顔を見つけました';
-  if (!faceEverFound) {
-    faceEverFound = true;
-    showMessage('顔を見つけたよ！ 下のボタンでアイテムをつけて変身してみて。');
-  }
-}
-function onFaceLost() {
-  faceStatusEl.classList.remove('found');
-  faceStatusText.textContent = '顔を探しています…（正面・明るい場所がおすすめ）';
-}
-function initFaceCameraControls() {
-  // anchor ごとの targetFound / targetLost
-  document.querySelectorAll('.face-anchor').forEach(function (anchor) {
-    anchor.addEventListener('targetFound', onFaceFound);
-    anchor.addEventListener('targetLost', onFaceLost);
-  });
-
-  var scene = document.querySelector('a-scene');
-  var startButton = document.getElementById('cameraStartBtn');
-  var startInProgress = false;
-  if (!scene || !startButton) return;
-  // MindAR 1.2.5 emits face detection events on the scene.
-  scene.addEventListener('targetFound', onFaceFound);
-  scene.addEventListener('targetLost', onFaceLost);
-
-  scene.addEventListener('arReady', function () {
-    startInProgress = false;
-    startButton.disabled = false;
-    startButton.textContent = 'カメラ起動済み';
-    startButton.style.display = 'none';
-    if (!faceEverFound) showMessage('カメラが始まったよ。顔を正面に入れてみて。');
-  });
-  scene.addEventListener('arError', function () {
-    startInProgress = false;
-    startButton.disabled = false;
-    startButton.textContent = 'もう一度カメラを起動';
-    showMessage('カメラを起動できませんでした。HTTPS/localhost、カメラ許可、他アプリの使用状況を確認してね。');
-    faceStatusText.textContent = 'カメラを開始できませんでした';
-    faceStatusEl.classList.remove('found');
-  });
-
-  // MindAR公式APIで、ユーザーのクリックをきっかけに起動する
-  startButton.addEventListener('click', function () {
-    if (startInProgress) return;
-    startInProgress = true;
-    startButton.disabled = true;
-    startButton.textContent = 'カメラを起動中…';
-    showMessage('カメラの使用を許可してください。');
-
-    var startMindAR = function () {
-      var arSystem = scene.systems && scene.systems['mindar-face-system'];
-      if (!arSystem || typeof arSystem.start !== 'function') {
-        startInProgress = false;
-        startButton.disabled = false;
-        startButton.textContent = 'もう一度カメラを起動';
-        showMessage('ARシステムの準備ができていません。ページを再読み込みしてね。');
-        return;
-      }
-      try {
-        var result = arSystem.start();
-        if (result && typeof result.catch === 'function') {
-          result.catch(function (error) {
-            console.error('MindAR start error:', error);
-            startInProgress = false;
-            startButton.disabled = false;
-            startButton.textContent = 'もう一度カメラを起動';
-            showMessage('カメラを起動できませんでした。HTTPS/localhostとカメラ許可を確認してね。');
-          });
-        }
-      } catch (error) {
-        console.error('MindAR start error:', error);
-        startInProgress = false;
-        startButton.disabled = false;
-        startButton.textContent = 'もう一度カメラを起動';
-        showMessage('カメラを起動できませんでした。HTTPS/localhostとカメラ許可を確認してね。');
-      }
-    };
-
-    if (scene.hasLoaded) startMindAR();
-    else scene.addEventListener('loaded', startMindAR, { once: true });
-  });
-}
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initFaceCameraControls, { once: true });
-} else {
-  initFaceCameraControls();
-}
-</script>
-<div id="cameraDebug" role="status" hidden></div>
-<script>
-
-// iOS: 追加されたカメラvideoのインライン再生を確認し、3D背景を透明にする。
+// ---- MindAR 専用のカメラ起動・顔検出 ----
 (function () {
-  var scene = document.querySelector('a-scene');
+  var scene = document.querySelector('#arViewport > a-scene');
+  var startButton = document.getElementById('cameraStartBtn');
   var debug = document.getElementById('cameraDebug');
-  var watched = new WeakSet();
+  var system = null;
+  var started = false;
+  var engineReady = false;
+  var video = null;
+  var timer = null;
+  var startTime = 0;
+  var lastTime = -1;
+  var stalled = 0;
+  var reported = false;
+  var playError = '';
+
   function transparentScene() {
     if (scene.object3D) scene.object3D.background = null;
-    if (scene.renderer) scene.renderer.setClearAlpha(0);
+    if (scene.renderer) scene.renderer.setClearColor(0x000000, 0);
+  }
+  function showDebug(text) {
+    debug.hidden = !text;
+    debug.textContent = text || '';
+  }
+  function showFailure(text) {
+    clearInterval(timer);
+    facePresent = false;
+    applyAll();
+    faceStatusEl.classList.remove('found');
+    faceStatusText.textContent = 'カメラ起動失敗';
+    showMessage(text);
+    startButton.style.display = '';
+    startButton.disabled = false;
+    startButton.textContent = '再読み込みして試す';
+    startButton.onclick = function () { location.reload(); };
+  }
+  function playVideo() {
+    if (!video || !video.srcObject) return;
+    video.play().then(function () { playError = ''; }).catch(function (err) {
+      playError = err.name || '再生エラー';
+    });
+  }
+  function monitor() {
+    if (system.video && video !== system.video) {
+      video = system.video;
+      video.muted = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      video.addEventListener('loadedmetadata', playVideo);
+      video.addEventListener('pause', function () { playVideo(); });
+      playVideo();
+    }
+    var track = video && video.srcObject && video.srcObject.getVideoTracks()[0];
+    var moving = video && video.currentTime > lastTime;
+    if (video) lastTime = video.currentTime;
+    stalled = moving ? 0 : stalled + 1;
+    var playing = track && track.readyState === 'live' && !track.muted && !video.paused && video.readyState >= 2 && video.videoWidth > 0 && stalled < 3;
+    if (engineReady && playing) {
+      if (!reported) {
+        reported = true;
+        startButton.style.display = 'none';
+        if (!facePresent) {
+          faceStatusText.textContent = '顔を探しています…';
+          showMessage('カメラが始まったよ。顔を正面に入れてみて。');
+        }
+      }
+      showDebug('');
+    } else if (Date.now() - startTime > 5000) {
+      showDebug('映像: ' + (video ? video.videoWidth + '×' + video.videoHeight + ' / ' + video.currentTime.toFixed(1) + '秒' : '未生成') + ' / トラック: ' + (track ? track.readyState + (track.muted ? '(muted)' : '') : 'なし') + ' / AR: ' + (engineReady ? '準備完了' : '初期化中') + (playError ? ' / ' + playError : ''));
+    }
+    if (!engineReady && Date.now() - startTime > 45000) {
+      showFailure('顔認識の初期化が完了しませんでした。通信状況とカメラの許可を確認してね。');
+    }
   }
   scene.addEventListener('renderstart', transparentScene);
-  scene.addEventListener('arReady', transparentScene);
-  window.addEventListener('arjs-video-loaded', transparentScene);
-  if (scene.renderer) transparentScene();
-  function attachVideo() {
-    var video = document.querySelector('#arjs-video') || document.querySelector('body > video');
-    if (!video || watched.has(video)) return;
-    watched.add(video);
-    video.muted = true;
-    video.defaultMuted = true;
-    video.autoplay = true;
-    video.playsInline = true;
-    video.setAttribute('playsinline', '');
-    video.setAttribute('webkit-playsinline', '');
-    function playVideo() {
-      if (!video.srcObject) return;
-      var p = video.play();
-      if (p && p.catch) p.catch(function () {});
+  scene.addEventListener('arReady', function () {
+    engineReady = true;
+    transparentScene();
+    monitor();
+  });
+  scene.addEventListener('arError', function (event) {
+    showFailure('カメラ起動エラー: ' + ((event.detail && event.detail.error) || '原因不明'));
+  });
+  scene.addEventListener('targetFound', function () {
+    facePresent = true;
+    applyAll();
+    faceStatusEl.classList.add('found');
+    faceStatusText.textContent = '顔を見つけました';
+    showMessage('顔を見つけたよ！ 下のボタンで変身してみて。');
+  });
+  scene.addEventListener('targetLost', function () {
+    facePresent = false;
+    applyAll();
+    faceStatusEl.classList.remove('found');
+    faceStatusText.textContent = '顔を探しています…';
+  });
+  startButton.disabled = true;
+  startButton.textContent = '準備中…';
+  function prepare() {
+    system = scene.systems && scene.systems['mindar-face-system'];
+    if (!system || typeof system.start !== 'function') {
+      showFailure('MindARを読み込めませんでした。ネット接続を確認してね。');
+      return;
     }
-    video.addEventListener('loadedmetadata', playVideo);
-    document.addEventListener('click', function () { if (video.paused) playVideo(); });
-    playVideo();
-    var checks = 0;
-    var lastTime = -1;
-    var stuck = 0;
-    var timer = setInterval(function () {
-      if (!video.isConnected) { clearInterval(timer); debug.hidden = true; return; }
-      if (!video.srcObject) return;
-      checks++;
-      var track = video.srcObject.getVideoTracks()[0];
-      var moving = video.currentTime !== lastTime;
-      lastTime = video.currentTime;
-      stuck = moving ? 0 : stuck + 1;
-      if (checks > 3 && (video.paused || video.readyState < 2 || stuck > 3 || !track || track.muted || track.readyState !== 'live')) {
-        debug.hidden = false;
-        debug.textContent = 'カメラ映像: ' + video.videoWidth + '×' + video.videoHeight + ' / 再生=' + (!video.paused ? 'ON' : '停止') + ' / track=' + (track ? track.readyState + (track.muted ? '(muted)' : '') : 'なし') + ' / 時間=' + video.currentTime.toFixed(1) + '秒。画面をタップして再試行。';
-      } else { debug.hidden = true; }
-    }, 1000);
+    transparentScene();
+    startButton.disabled = false;
+    startButton.textContent = 'カメラを起動';
   }
-  new MutationObserver(attachVideo).observe(document.body, { childList: true });
-  window.addEventListener('arjs-video-loaded', attachVideo);
-  attachVideo();
+  if (scene.hasLoaded) prepare();
+  else scene.addEventListener('loaded', prepare, { once: true });
+  startButton.addEventListener('click', function () {
+    if (started || !system) return;
+    started = true;
+    ensureAudio();
+    startTime = Date.now();
+    startButton.disabled = true;
+    startButton.textContent = 'カメラを起動中…';
+    faceStatusText.textContent = '顔認識を準備しています…';
+    showMessage('カメラの使用を許可してください。');
+    try {
+      system.start();
+      monitor();
+      timer = setInterval(monitor, 1000);
+    } catch (err) { showFailure('起動エラー: ' + err.message); }
+  });
+  document.addEventListener('click', function () {
+    if (video && video.paused) playVideo();
+  });
+  window.addEventListener('pagehide', function () {
+    clearInterval(timer);
+    if (video && video.srcObject) video.srcObject.getTracks().forEach(function (track) { track.stop(); });
+  });
 })();
-
 </script>
 </body>
 </html>
