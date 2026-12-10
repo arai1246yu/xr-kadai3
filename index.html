@@ -28,29 +28,6 @@
     font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",system-ui,sans-serif}
   a-scene{width:100%;height:100%;display:block}
 
-  /* ===== 上部：状態メッセージ＋使い方 ===== */
-  #topPanel{
-    position:fixed;top:12px;left:12px;right:12px;z-index:20;pointer-events:none;
-    display:flex;justify-content:center;
-  }
-  .top-card{
-    width:min(560px,100%);background:var(--panel);border:1px solid var(--panel-border);
-    border-radius:16px;padding:12px 14px;backdrop-filter:blur(8px);
-    box-shadow:0 10px 30px rgba(0,0,0,.4);
-  }
-  .top-card .kicker{font-size:11px;letter-spacing:.16em;font-weight:700;color:var(--accent2)}
-  .top-card h1{margin:4px 0 0;font-size:19px;line-height:1.3}
-  #message{
-    margin-top:8px;font-size:14px;line-height:1.6;min-height:44px;
-    background:rgba(255,255,255,.06);border-radius:10px;padding:8px 10px;
-  }
-  #faceStatus{margin-top:6px;font-size:12px;color:var(--muted)}
-  #faceStatus .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#8a84a8;margin-right:6px;vertical-align:1px}
-  #faceStatus.found .dot{background:#4ade80}
-  .guide{margin-top:6px;font-size:12px;line-height:1.7;color:var(--muted)}
-  #cameraStartBtn{pointer-events:auto;width:100%;margin-top:10px;background:var(--accent);border:0;color:#fff;font-size:16px}
-  #cameraStartBtn:disabled{opacity:.65;cursor:wait}
-
   /* ===== 下部：アイテム切り替えボタン ===== */
   #controlBar{
     position:fixed;left:0;right:0;bottom:0;z-index:20;
@@ -72,10 +49,16 @@
     box-shadow:0 4px 16px rgba(255,93,162,.35)}
   button.toggle .state{display:block;font-size:11px;font-weight:600;opacity:.85;margin-top:2px}
   button.all{background:rgba(255,255,255,.10)}
+  .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+  .camera-start-row{margin-bottom:8px}
+  .camera-start-row[hidden]{display:none!important}
+  #cameraStartBtn{width:100%;background:var(--accent);border:0;color:white;font-size:16px}
+  #cameraStartBtn:disabled{opacity:.65;cursor:wait}
+  #controlBar{padding-bottom:calc(8px + env(safe-area-inset-bottom,0px))}
   @media (max-width:420px){
-    .toggle-grid{grid-template-columns:repeat(2,1fr)}
-    .top-card h1{font-size:17px}
-    #message{font-size:13px;min-height:40px}
+    .toggle-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+    button{font-size:12px;min-height:46px}
+    button.toggle .state{font-size:10px}
   }
 
 /* カメラ映像を最背面、透明な3Dシーンをその上、操作UIを最前面に配置 */
@@ -96,27 +79,65 @@ body { background: #000 !important; }
 }
 a-scene canvas { background: transparent !important; }
 #cameraDebug {
-  position: fixed; z-index: 40; left: 8px; bottom: max(8px, env(safe-area-inset-bottom));
-  max-width: calc(100% - 16px); background: rgba(0,0,0,.85); color: #fff;
+  margin: 0 0 8px; background: rgba(0,0,0,.85); color: #fff;
   font: 12px/1.5 system-ui, sans-serif; padding: 6px 10px; border-radius: 8px;
+  overflow-wrap: anywhere;
 }
 #cameraDebug[hidden] { display: none !important; }
 
 </style>
+<script>
+// MindAR 1.2.5: anchor matrices are scaled by faceScale (the full face width).
+// Compute local positions in that normalized coordinate system so each accessory fits the face.
+if (window.AFRAME) AFRAME.registerComponent('fit-face-items', {
+  init: function () {
+    this.items = null;
+  },
+  tick: function () {
+    var system = this.el.systems && this.el.systems['mindar-face-system'];
+    var result = system && system.controller && system.controller.lastEstimateResult;
+    if (!result || !result.metricLandmarks || !(result.faceScale > 0)) return;
+    var points = result.metricLandmarks, w = result.faceScale;
+    if (!this.items) {
+      this.items = ['item-sunglasses','item-hat','item-ear-left','item-ear-right','item-star'].map(function(id){
+        return document.getElementById(id);
+      });
+    }
+    if (this.items.some(function(e){return !e || !e.object3D;})) return;
+    function point(i) { return points[i]; }
+    function avg(a,b) { return [(a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2]; }
+    function clamp(v,lo,hi) {return Math.max(lo,Math.min(hi,v));}
+    function place(el, anchor, target, scale) {
+      var a=point(anchor), o=el.object3D;
+      o.position.set((target[0]-a[0])/w,(target[1]-a[1])/w,(target[2]-a[2])/w);
+      o.scale.setScalar(scale);
+    }
+    // 33/263 are outer eye corners; 133/362 are inner eye corners.
+    var eyeA=avg(point(33),point(133)), eyeB=avg(point(263),point(362));
+    var eyes=avg(eyeA,eyeB), bridge=point(168);
+    var eyeSpan=Math.abs(point(33)[0]-point(263)[0])/w;
+    var glassesWidth=clamp(eyeSpan*1.17,0.72,0.98);
+    // Model width is 0.33, including the outer frames. Move it in front of the nose bridge.
+    place(this.items[0],168,[eyes[0],eyes[1]+0.012*w,Math.max(eyes[2],bridge[2])+0.025*w],glassesWidth/0.33);
+    // Hat brim is attached to the upper forehead, and spans the head width.
+    var forehead=point(10);
+    place(this.items[1],10,[forehead[0],forehead[1]+0.065*w,forehead[2]-0.12*w],1.08/0.42);
+    // Attach the ears to the upper-left and upper-right forehead separately.
+    var a=point(103), b=point(332);
+    var sign=a[0]<b[0]?-1:1;
+    place(this.items[2],103,[a[0]+sign*0.018*w,a[1]+0.018*w,a[2]-0.025*w],1.65);
+    place(this.items[3],332,[b[0]-sign*0.018*w,b[1]+0.018*w,b[2]-0.025*w],1.65);
+    // The star follows the middle of the lips; size is relative to mouth width.
+    var lip=avg(point(13),point(14));
+    var mouthWidth=Math.abs(point(61)[0]-point(291)[0])/w;
+    var starWidth=clamp(mouthWidth*0.55,0.12,0.22);
+    place(this.items[4],13,[lip[0],lip[1],Math.max(point(13)[2],point(14)[2])+0.055*w],starWidth/0.066);
+  }
+});
+</script>
+
 </head>
 <body>
-
-<!-- 上部パネル：タイトル・メッセージ・顔検出の状態・使い方 -->
-<div id="topPanel">
-  <div class="top-card">
-    <div class="kicker">課題3 ・ ARミニアプリ</div>
-    <h1>変身カメラ</h1>
-    <div id="message" aria-live="polite">下のボタンでカメラを起動してね。</div>
-    <div id="faceStatus"><span class="dot"></span><span id="faceStatusText">カメラ起動待ち</span></div>
-    <p class="guide">あそびかた：カメラを起動して顔を画面の正面に入れ、下のボタンでアイテムをつけたり外したりできます。明るい場所だと顔を見つけやすいです。</p>
-    <button type="button" id="cameraStartBtn">カメラを起動</button>
-  </div>
-</div>
 
 <!--
   ARシーン本体
@@ -126,6 +147,7 @@ a-scene canvas { background: transparent !important; }
 -->
 <div id="arViewport">
 <a-scene
+  fit-face-items
   mindar-face="autoStart: false; uiLoading: no; uiScanning: no; uiError: no"
   embedded
   color-space="sRGB"
@@ -143,16 +165,16 @@ a-scene canvas { background: transparent !important; }
   <a-entity class="face-anchor" mindar-face-target="anchorIndex: 168">
     <a-entity id="item-sunglasses" visible="false">
       <!-- レンズ左右：薄い黒箱、少しだけ透明にして目が透けるようにする -->
-      <a-box position="-0.088 -0.012 0.045" width="0.132" height="0.095" depth="0.014"
+      <a-box position="-0.088 0 0.012" width="0.132" height="0.095" depth="0.014"
              color="#101014" material="roughness: 0.25; metalness: 0.1; transparent: true; opacity: 0.88"></a-box>
-      <a-box position="0.088 -0.012 0.045" width="0.132" height="0.095" depth="0.014"
+      <a-box position="0.088 0 0.012" width="0.132" height="0.095" depth="0.014"
              color="#101014" material="roughness: 0.25; metalness: 0.1; transparent: true; opacity: 0.88"></a-box>
       <!-- ブリッジ（中央のつなぎ）と上のバー -->
-      <a-box position="0 0.022 0.045" width="0.05" height="0.016" depth="0.016" color="#050507"></a-box>
-      <a-box position="0 0.042 0.045" width="0.305" height="0.016" depth="0.016" color="#050507"></a-box>
+      <a-box position="0 0.022 0.012" width="0.05" height="0.016" depth="0.016" color="#050507"></a-box>
+      <a-box position="0 0.042 0.012" width="0.305" height="0.016" depth="0.016" color="#050507"></a-box>
       <!-- つる（テンプル）：顔の側面方向（-z）へ伸ばす -->
-      <a-box position="-0.158 0.03 -0.045" width="0.014" height="0.014" depth="0.19" color="#050507"></a-box>
-      <a-box position="0.158 0.03 -0.045" width="0.014" height="0.014" depth="0.19" color="#050507"></a-box>
+      <a-box position="-0.158 0.015 -0.075" width="0.014" height="0.014" depth="0.19" color="#050507"></a-box>
+      <a-box position="0.158 0.015 -0.075" width="0.014" height="0.014" depth="0.19" color="#050507"></a-box>
     </a-entity>
   </a-entity>
 
@@ -211,6 +233,12 @@ a-scene canvas { background: transparent !important; }
 <!-- 下部コントロール：アイテムのON/OFF -->
 <div id="controlBar">
   <div class="controls">
+    <div class="camera-start-row" id="cameraStartRow">
+      <button type="button" id="cameraStartBtn">カメラを起動</button>
+    </div>
+    <div id="message" class="sr-only" aria-live="polite">カメラ起動待ち</div>
+    <div id="faceStatus" class="sr-only"><span id="faceStatusText">カメラ起動待ち</span></div>
+    <div id="cameraDebug" role="status" hidden></div>
     <div class="toggle-grid">
       <button type="button" class="toggle" id="btn-sunglasses" aria-pressed="true">サングラス<span class="state">ON</span></button>
       <button type="button" class="toggle" id="btn-hat" aria-pressed="false">帽子<span class="state">OFF</span></button>
@@ -224,7 +252,6 @@ a-scene canvas { background: transparent !important; }
   </div>
 </div>
 
-<div id="cameraDebug" role="status" hidden></div>
 <script>
 // ============================================================
 // 課題3「変身カメラ」メイン処理
@@ -329,6 +356,7 @@ applyAll(); // 初期状態（サングラスON）をボタン表示にも反映
   var scene = document.querySelector('#arViewport > a-scene');
   var startButton = document.getElementById('cameraStartBtn');
   var debug = document.getElementById('cameraDebug');
+  var startRow = document.getElementById('cameraStartRow');
   var system = null;
   var started = false;
   var engineReady = false;
@@ -355,6 +383,8 @@ applyAll(); // 初期状態（サングラスON）をボタン表示にも反映
     faceStatusEl.classList.remove('found');
     faceStatusText.textContent = 'カメラ起動失敗';
     showMessage(text);
+    startRow.hidden = false;
+    showDebug(text);
     startButton.style.display = '';
     startButton.disabled = false;
     startButton.textContent = '再読み込みして試す';
@@ -386,7 +416,7 @@ applyAll(); // 初期状態（サングラスON）をボタン表示にも反映
     if (engineReady && playing) {
       if (!reported) {
         reported = true;
-        startButton.style.display = 'none';
+        startRow.hidden = true;
         if (!facePresent) {
           faceStatusText.textContent = '顔を探しています…';
           showMessage('カメラが始まったよ。顔を正面に入れてみて。');
