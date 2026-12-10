@@ -1,26 +1,4 @@
 <!doctype html>
-<!--
-課題3：ARミニアプリケーション
-タイトル「変身カメラ」— Face Tracking で顔にアイテムを付ける変身カメラアプリ
-
-生成AIを補助として利用し、コード構成と実装の支援を受けた。内容は自分で確認し、配置・色・文章を調整して完成させた。
-
-使用技術:
-- A-Frame 1.4.2
-- MindAR Face Tracking 1.2.5（A-Frame版）… 顔のランドマークに3Dを追従させる
-- アイテムはすべて A-Frame のプリミティブ（box / cylinder / cone / octahedron）で作成し、glb は不使用
-
-仕組み:
-- mindar-face-target の anchorIndex で顔の各部位にアイテムを固定する
-  サングラス=168（鼻の橋） / 帽子=10（額の上） / 猫耳=103・332（頭の左右上） / 口の星=13（口元）
-- アイテムの表示ON/OFFは、anchor 本体ではなく内側のグループに対して行う。
-  これは MindAR が anchor の visible を顔検出状態に合わせて切り替えるためで、
-  anchor 自体を消すと追従側の制御と競合するから。
-- 顔検出イベント（targetFound / targetLost）について:
-  MindAR Face 1.2.5 のシーンイベントを監視し、顔が検出されたときだけ選択中のアイテムを表示する。
-
-GitHub Pages にそのまま置ける単一HTMLとして作成。
--->
 <html lang="ja">
 <head>
 <meta charset="utf-8" />
