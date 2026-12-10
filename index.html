@@ -1,28 +1,4 @@
 <!doctype html>
-<!--
-課題3：ARミニアプリケーション
-タイトル「変身カメラ」— Face Tracking で顔にアイテムを付ける変身カメラアプリ
-
-生成AIを補助として利用し、コード構成と実装の支援を受けた。内容は自分で確認し、配置・色・文章を調整して完成させた。
-
-使用技術:
-- A-Frame 1.5.0
-- MindAR Face Tracking 1.2.5（A-Frame版）… 顔のランドマークに3Dを追従させる
-- アイテムはすべて A-Frame のプリミティブ（box / cylinder / cone / octahedron）で作成し、glb は不使用
-
-仕組み:
-- mindar-face-target の anchorIndex で顔の各部位にアイテムを固定する
-  サングラス=168（鼻の橋） / 帽子=10（額の上） / 猫耳=103・332（頭の左右上） / 口の星=13（口元）
-- アイテムの表示ON/OFFは、anchor 本体ではなく内側のグループに対して行う。
-  これは MindAR が anchor の visible を顔検出状態に合わせて切り替えるためで、
-  anchor 自体を消すと追従側の制御と競合するから。
-- 顔検出イベント（targetFound / targetLost）について:
-  MindAR の Face 版は Image 版とイベントの出方がバージョンにより異なる場合がある。
-  そのため見つけた/見失ったの通知は「出れば使う」形にし、出なくても下のボタン操作は
-  独立して確実に動くようにしてある（ボタン処理はイベントに依存していない）。
-
-GitHub Pages にそのまま置ける単一HTMLとして作成。
--->
 <html lang="ja">
 <head>
 <meta charset="utf-8" />
@@ -32,7 +8,7 @@ GitHub Pages にそのまま置ける単一HTMLとして作成。
 <title>課題3 ARミニアプリ「変身カメラ」</title>
 
 <!-- A-Frame 本体 -->
-<script src="https://aframe.io/releases/1.4.1/aframe.min.js"></script>
+<script src="https://aframe.io/releases/1.4.2/aframe.min.js"></script>
 <!-- MindAR Face Tracking（A-Frame版）: 顔追従を担当する -->
 <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-face-aframe.prod.js"></script>
 
@@ -101,6 +77,30 @@ GitHub Pages にそのまま置ける単一HTMLとして作成。
     .top-card h1{font-size:17px}
     #message{font-size:13px;min-height:40px}
   }
+
+/* カメラ映像を最背面、透明な3Dシーンをその上、操作UIを最前面に配置 */
+html { background: #000 !important; }
+body { background: transparent !important; }
+body > video, #arjs-video {
+  z-index: 0 !important;
+  background: transparent !important;
+  pointer-events: none !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+a-scene {
+  position: absolute !important;
+  z-index: 1 !important;
+  background: transparent !important;
+}
+a-scene canvas { background: transparent !important; }
+#cameraDebug {
+  position: fixed; z-index: 40; left: 8px; bottom: max(8px, env(safe-area-inset-bottom));
+  max-width: calc(100% - 16px); background: rgba(0,0,0,.85); color: #fff;
+  font: 12px/1.5 system-ui, sans-serif; padding: 6px 10px; border-radius: 8px;
+}
+#cameraDebug[hidden] { display: none !important; }
+
 </style>
 </head>
 <body>
@@ -110,7 +110,7 @@ GitHub Pages にそのまま置ける単一HTMLとして作成。
   <div class="top-card">
     <div class="kicker">課題3 ・ ARミニアプリ</div>
     <h1>変身カメラ</h1>
-    <div id="message" aria-live="polite">カメラを準備しているよ。許可ダイアログが出たら「許可」してね。</div>
+    <div id="message" aria-live="polite">下のボタンでカメラを起動してね。</div>
     <div id="faceStatus"><span class="dot"></span><span id="faceStatusText">顔を探しています…</span></div>
     <p class="guide">あそびかた：カメラを起動して顔を画面の正面に入れ、下のボタンでアイテムをつけたり外したりできます。明るい場所だと顔を見つけやすいです。</p>
     <button type="button" id="cameraStartBtn">カメラを起動</button>
@@ -119,15 +119,15 @@ GitHub Pages にそのまま置ける単一HTMLとして作成。
 
 <!--
   ARシーン本体
-  - mindar-face="autoStart: false" … 自動起動はせず、ボタンでカメラと顔追従を開始する
+  - mindar-face="autoStart: false" … ボタンを押したらカメラと顔追従を開始
   - vr-mode-ui / device-orientation-permission-ui は無効化（通常のカメラ画面として使うため）
   - カメラは MindAR が管理するので、a-camera は active="false" ＋ look-controls 無効の固定置き
 -->
 <a-scene
-  mindar-face="autoStart: false"
+  mindar-face="autoStart: false; uiLoading: no; uiScanning: no; uiError: no"
   embedded
   color-space="sRGB"
-  renderer="colorManagement: true; physicallyCorrectLights: false"
+  renderer="colorManagement: true; physicallyCorrectLights: false; alpha: true"
   vr-mode-ui="enabled: false"
   device-orientation-permission-ui="enabled: false">
 
@@ -346,6 +346,9 @@ function initFaceCameraControls() {
   var startButton = document.getElementById('cameraStartBtn');
   var startInProgress = false;
   if (!scene || !startButton) return;
+  // MindAR 1.2.5 emits face detection events on the scene.
+  scene.addEventListener('targetFound', onFaceFound);
+  scene.addEventListener('targetLost', onFaceLost);
 
   scene.addEventListener('arReady', function () {
     startInProgress = false;
@@ -409,6 +412,63 @@ if (document.readyState === 'loading') {
 } else {
   initFaceCameraControls();
 }
+</script>
+<div id="cameraDebug" role="status" hidden></div>
+<script>
+
+// iOS: 追加されたカメラvideoのインライン再生を確認し、3D背景を透明にする。
+(function () {
+  var scene = document.querySelector('a-scene');
+  var debug = document.getElementById('cameraDebug');
+  var watched = new WeakSet();
+  function transparentScene() {
+    if (scene.object3D) scene.object3D.background = null;
+    if (scene.renderer) scene.renderer.setClearAlpha(0);
+  }
+  scene.addEventListener('renderstart', transparentScene);
+  scene.addEventListener('arReady', transparentScene);
+  window.addEventListener('arjs-video-loaded', transparentScene);
+  if (scene.renderer) transparentScene();
+  function attachVideo() {
+    var video = document.querySelector('#arjs-video') || document.querySelector('body > video');
+    if (!video || watched.has(video)) return;
+    watched.add(video);
+    video.muted = true;
+    video.defaultMuted = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    function playVideo() {
+      if (!video.srcObject) return;
+      var p = video.play();
+      if (p && p.catch) p.catch(function () {});
+    }
+    video.addEventListener('loadedmetadata', playVideo);
+    document.addEventListener('click', function () { if (video.paused) playVideo(); });
+    playVideo();
+    var checks = 0;
+    var lastTime = -1;
+    var stuck = 0;
+    var timer = setInterval(function () {
+      if (!video.isConnected) { clearInterval(timer); debug.hidden = true; return; }
+      if (!video.srcObject) return;
+      checks++;
+      var track = video.srcObject.getVideoTracks()[0];
+      var moving = video.currentTime !== lastTime;
+      lastTime = video.currentTime;
+      stuck = moving ? 0 : stuck + 1;
+      if (checks > 3 && (video.paused || video.readyState < 2 || stuck > 3 || !track || track.muted || track.readyState !== 'live')) {
+        debug.hidden = false;
+        debug.textContent = 'カメラ映像: ' + video.videoWidth + '×' + video.videoHeight + ' / 再生=' + (!video.paused ? 'ON' : '停止') + ' / track=' + (track ? track.readyState + (track.muted ? '(muted)' : '') : 'なし') + ' / 時間=' + video.currentTime.toFixed(1) + '秒。画面をタップして再試行。';
+      } else { debug.hidden = true; }
+    }, 1000);
+  }
+  new MutationObserver(attachVideo).observe(document.body, { childList: true });
+  window.addEventListener('arjs-video-loaded', attachVideo);
+  attachVideo();
+})();
+
 </script>
 </body>
 </html>
